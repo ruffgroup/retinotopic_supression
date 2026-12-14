@@ -62,10 +62,12 @@ FACEMASK = str(files('pydeface').joinpath('data/facemask.nii.gz'))
 MASK_THRESHOLD = 0.99
 SHIFT_UP_MM = float(os.environ.get('RS_DEFACE_SHIFT_UP_MM', 15))
 BRAIN_MARGIN_MM = 5.0
-MASK_VERSION = 'v2'
+MASK_VERSION = 'v3'
 # A grid mapping must correlate this well with its same-contrast target (sub-03: 0.92-0.96);
 # the header mapping is preferred unless FLIRT is clearly better.
 R_MIN = 0.85
+# Plausible fraction of the head (fMRIPrep T1w) covered by the template face mask (sub-03: 0.19).
+FRAC_HEAD_RANGE = (0.05, 0.35)
 
 # sub-04: the released ses-1 *_T1w is a re-made image on the T2w grid (fMRIPrep used it);
 # the original UNI image, on the grid of the two inversions, is kept as *.bak.gz. It is not
@@ -74,7 +76,7 @@ BRIDGE_UNI = {('04', 'ses-1'): 'sub-04/ses-1/anat/sub-04_ses-1_T1w.nii.gz.bak.gz
 
 
 def method_description(mapping):
-    return (f'pydeface template face mask registered with FSL FLIRT (mutual information, zero voxels weighted out) to the '
+    return (f'pydeface template face mask registered with FSL FLIRT (mutual information; with or without weighting out zero voxels, whichever fitted better) to the '
             f'fMRIPrep 25.2.3 T1w (mask < {MASK_THRESHOLD} removed), extended {SHIFT_UP_MM:g} mm upward '
             f'outside a {BRAIN_MARGIN_MM:g}-mm margin around the fMRIPrep brain mask, carried into the '
             f'raw grid via {mapping}; voxels set to 0 at the stored-voxel level, all other voxels '
@@ -117,9 +119,10 @@ def corr_in_head(ref_img, vox2vox, img):
 
 
 def nonzero_mask(fn, tmpdir):
-    """Weight for FLIRT: the non-zero voxels of `fn`. fMRIPrep's sub-04 T1w has zero-filled
-    corner wedges (resampled image) whose hard edges pulled the template registration into
-    the frontal lobe; weighting them out fixed it (23139 -> 0 brain voxels removed)."""
+    """Optional FLIRT weight: the non-zero voxels of `fn`. fMRIPrep's sub-04 T1w has zero-filled
+    corner wedges (resampled image) whose hard edges pulled the template registration into the
+    frontal lobe; weighting them out fixed it. In other subjects the same weight broke the
+    registrations, so both variants are run and scored (FLIRT_WEIGHTS)."""
     out = op.join(tmpdir, op.basename(fn).replace('.nii.gz', '') + '_nonzero.nii.gz')
     if not op.exists(out):
         img = nib.load(fn)
@@ -127,14 +130,29 @@ def nonzero_mask(fn, tmpdir):
     return out
 
 
+FLIRT_WEIGHTS = ('none', 'nonzero')
+
+
+def weight_args(weight, ref_fn, tmpdir):
+    return ['-refweight', nonzero_mask(ref_fn, tmpdir)] if weight == 'nonzero' else []
+
+
 def flirt_vox2vox(moving_fn, ref_fn, tmpdir, tag):
-    """Rigid FLIRT moving -> ref; return raw-voxel(moving) -> voxel(ref) and the .mat."""
-    mat = op.join(tmpdir, f'{tag}.mat')
-    run(['flirt', '-in', moving_fn, '-ref', ref_fn, '-refweight', nonzero_mask(ref_fn, tmpdir),
-         '-omat', mat, '-dof', '6', '-cost', 'mutualinfo'])
-    M = np.loadtxt(mat)
+    """Rigid FLIRT moving -> ref (6 dof, mutual information), with and without the non-zero
+    weight; the variant whose resampled ref correlates best with the moving image in its head
+    wins. Returns raw-voxel(moving) -> voxel(ref), the .mat, r and the variant."""
     mov, ref = nib.load(moving_fn), nib.load(ref_fn)
-    return np.linalg.inv(fsl_scaled_vox(ref)) @ M @ fsl_scaled_vox(mov), mat
+    best = None
+    for weight in FLIRT_WEIGHTS:
+        mat = op.join(tmpdir, f'{tag}_{weight}.mat')
+        run(['flirt', '-in', moving_fn, '-ref', ref_fn, *weight_args(weight, ref_fn, tmpdir),
+             '-omat', mat, '-dof', '6', '-cost', 'mutualinfo'])
+        v2v = np.linalg.inv(fsl_scaled_vox(ref)) @ np.loadtxt(mat) @ fsl_scaled_vox(mov)
+        r = corr_in_head(ref, v2v, mov)
+        print(f'  rigid {tag} weight={weight}: r={r:.3f}', flush=True)
+        if best is None or r > best[2]:
+            best = (v2v, mat, r, weight)
+    return best
 
 
 # ---------------------------------------------------------------- face mask in fMRIPrep space
@@ -176,18 +194,37 @@ def ref_removal_mask(subject, ref_fn, brain, tmpdir):
         return m, 'existing'
     local = op.join(tmpdir, 'preproc_T1w.nii.gz')
     shutil.copyfile(ref_fn, local)
-    mat = op.join(tmpdir, 'template_to_preproc.mat')
-    run(['flirt', '-in', TEMPLATE, '-ref', local, '-refweight', nonzero_mask(local, tmpdir),
-         '-omat', mat, '-cost', 'mutualinfo',
-         '-out', op.join(tmpdir, 'template_reg.nii.gz')])
-    warped = op.join(tmpdir, 'facemask_warped.nii.gz')
-    run(['flirt', '-in', FACEMASK, '-ref', local, '-applyxfm', '-init', mat, '-out', warped])
-    m = np.asanyarray(nib.load(warped).dataobj) < MASK_THRESHOLD
-    m = extend_upward(m, ref, brain)
+    refdata = np.asanyarray(ref.dataobj).astype(np.float32)
+    head = head_mask(refdata)
+    cands = []
+    for weight in FLIRT_WEIGHTS:
+        mat = op.join(tmpdir, f'template_to_preproc_{weight}.mat')
+        reg = op.join(tmpdir, f'template_reg_{weight}.nii.gz')
+        run(['flirt', '-in', TEMPLATE, '-ref', local, *weight_args(weight, local, tmpdir),
+             '-omat', mat, '-cost', 'mutualinfo', '-out', reg])
+        warped = op.join(tmpdir, f'facemask_warped_{weight}.nii.gz')
+        run(['flirt', '-in', FACEMASK, '-ref', local, '-applyxfm', '-init', mat, '-out', warped])
+        m = np.asanyarray(nib.load(warped).dataobj) < MASK_THRESHOLD
+        t = np.asanyarray(nib.load(reg).dataobj).astype(np.float32)
+        c = dict(weight=weight, mat=mat, removed=m,
+                 r_template=float(np.corrcoef(t[head], refdata[head])[0, 1]),
+                 brain_voxels=int((m & brain).sum()),
+                 frac_head=float((m & head).sum() / head.sum()))
+        c['valid'] = c['brain_voxels'] == 0 and FRAC_HEAD_RANGE[0] <= c['frac_head'] <= FRAC_HEAD_RANGE[1]
+        print(f'  template weight={weight}: r={c["r_template"]:.3f} brain voxels={c["brain_voxels"]} '
+              f'head removed={c["frac_head"]:.3f} valid={c["valid"]}', flush=True)
+        cands.append(c)
+    valid = [c for c in cands if c['valid']]
+    assert valid, f'sub-{subject}: no valid template registration {[(c["weight"], c["brain_voxels"], c["frac_head"]) for c in cands]}'
+    best = max(valid, key=lambda c: c['r_template'])
+    m = extend_upward(best['removed'], ref, brain)
     makedirs_for(out)
     nib.Nifti1Image(m.astype(np.uint8), ref.affine).to_filename(out)
-    shutil.copyfile(mat, out.replace('_removed.nii.gz', '_template.mat'))
-    return m, 'new'
+    shutil.copyfile(best['mat'], out.replace('_removed.nii.gz', '_template.mat'))
+    with open(out.replace('_removed.nii.gz', '_template.json'), 'w') as f:
+        json.dump([{k: v for k, v in c.items() if k not in ('removed', 'mat')} | {'chosen': c is best}
+                   for c in cands], f, indent=2)
+    return m, f'new (template weight={best["weight"]})'
 
 
 # ---------------------------------------------------------------- QC renders
@@ -269,8 +306,7 @@ def map_grid(subject, prim, ref, ref_fn, t2_fn, mapped, images, tmpdir, gname):
         same = [im for im in images if im['suffix'] == prim['suffix'] and im['rel'] in mapped]
         assert same, f'{gname}: no mapped {prim["suffix"]} to register to'
         other = same[0]
-        v2v_reg, mat = flirt_vox2vox(prim['src'], other['src'], tmpdir, gname)
-        r = corr_in_head(other['img'], v2v_reg, prim['img'])
+        v2v_reg, mat, r, _ = flirt_vox2vox(prim['src'], other['src'], tmpdir, gname)
         shutil.copyfile(mat, op.join(WORK, 'deface_masks', f'sub-{subject}', f'{gname}_flirt.mat'))
         return dict(primary=prim['rel'], reference=other['rel'], r_header=float('nan'), r_flirt=r, r_used=r,
                     method=f'rigid FLIRT registration to {op.basename(other["rel"])}, then its mapping',
@@ -282,8 +318,7 @@ def map_grid(subject, prim, ref, ref_fn, t2_fn, mapped, images, tmpdir, gname):
     target_img = nib.load(target)
     v2v_h = np.linalg.inv(ref.affine) @ moving_img.affine
     r_h = corr_in_head(target_img, v2v_h, moving_img)
-    v2v_f, mat = flirt_vox2vox(moving_fn, target, tmpdir, gname)
-    r_f = corr_in_head(target_img, v2v_f, moving_img)
+    v2v_f, mat, r_f, _ = flirt_vox2vox(moving_fn, target, tmpdir, gname)
     shutil.copyfile(mat, op.join(WORK, 'deface_masks', f'sub-{subject}', f'{gname}_flirt.mat'))
     use_header = r_h >= R_MIN and r_h >= r_f - 0.02
     return dict(primary=prim['rel'], reference=op.relpath(target, SOURCE), r_header=r_h, r_flirt=r_f,
