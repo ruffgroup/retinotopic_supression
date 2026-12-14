@@ -139,28 +139,40 @@ def weight_args(weight, ref_fn, tmpdir):
     return ['-refweight', nonzero_mask(ref_fn, tmpdir)] if weight == 'nonzero' else []
 
 
-# Rigid-registration variants. FLIRT's default search ignores the image positions and failed for
-# several session-2 T2w images (r 0.33-0.48); starting from the scanner coordinates (-usesqform,
-# the head moved little between sessions), with or without the search, fixes those.
-RIGID_VARIANTS = {'none': [], 'nonzero': None, 'sqform': ['-usesqform'], 'sqform_nosearch': ['-usesqform', '-nosearch']}
+# Rigid-registration variants: (extra flirt arguments, cost). FLIRT's default search ignores the
+# image positions and failed for several session-2 T2w images (r 0.33-0.48); starting from the
+# scanner coordinates (-usesqform) helps, and normalised correlation suits the T2w -> fMRIPrep T2w
+# case (the same acquisition, resampled). The best variant is then refined without the search.
+RIGID_VARIANTS = {'none': ([], 'mutualinfo'), 'nonzero': (None, 'mutualinfo'),
+                  'sqform': (['-usesqform'], 'mutualinfo'),
+                  'sqform_nosearch': (['-usesqform', '-nosearch'], 'mutualinfo'),
+                  'sqform_normcorr': (['-usesqform'], 'normcorr'),
+                  'normcorr': ([], 'normcorr')}
 
 
 def flirt_vox2vox(moving_fn, ref_fn, tmpdir, tag):
-    """Rigid FLIRT moving -> ref (6 dof, mutual information) in each of RIGID_VARIANTS; the variant
-    whose resampled ref correlates best with the moving image in its head wins. Returns
-    raw-voxel(moving) -> voxel(ref), the .mat, r and the variant."""
+    """Rigid FLIRT moving -> ref (6 dof) in each of RIGID_VARIANTS, then the best refined from its
+    own result (-init, -nosearch, normcorr and mutual information); the result whose resampled ref
+    correlates best with the moving image in its head wins. Returns raw-voxel(moving) ->
+    voxel(ref), the .mat, r and the variant."""
     mov, ref = nib.load(moving_fn), nib.load(ref_fn)
     best = None
-    for weight, extra in RIGID_VARIANTS.items():
-        extra = weight_args('nonzero', ref_fn, tmpdir) if extra is None else extra
-        mat = op.join(tmpdir, f'{tag}_{weight}.mat')
-        run(['flirt', '-in', moving_fn, '-ref', ref_fn, *extra,
-             '-omat', mat, '-dof', '6', '-cost', 'mutualinfo'])
+
+    def score(name, args, cost):
+        nonlocal best
+        mat = op.join(tmpdir, f'{tag}_{name}.mat')
+        run(['flirt', '-in', moving_fn, '-ref', ref_fn, *args, '-omat', mat, '-dof', '6', '-cost', cost])
         v2v = np.linalg.inv(fsl_scaled_vox(ref)) @ np.loadtxt(mat) @ fsl_scaled_vox(mov)
         r = corr_in_head(ref, v2v, mov)
-        print(f'  rigid {tag} weight={weight}: r={r:.3f}', flush=True)
+        print(f'  rigid {tag} {name}: r={r:.3f}', flush=True)
         if best is None or r > best[2]:
-            best = (v2v, mat, r, weight)
+            best = (v2v, mat, r, name)
+
+    for name, (extra, cost) in RIGID_VARIANTS.items():
+        score(name, weight_args('nonzero', ref_fn, tmpdir) if extra is None else extra, cost)
+    start = best
+    for cost in ('normcorr', 'mutualinfo'):
+        score(f'{start[3]}+refine_{cost}', ['-init', start[1], '-nosearch'], cost)
     return best
 
 
