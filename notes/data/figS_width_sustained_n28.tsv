@@ -1,0 +1,11 @@
+unit	n	median_fwhm	post_mean_fwhm	hdi_lo_fwhm	hdi_hi_fwhm	n_low_bound	n_high_bound	n_participants	source_cells	source_posterior
+All areas	241	4.503	4.725	4.147	5.424	31	45	28	notes/data/field_width_stats_u18_2026-12-09/cells.tsv	notes/data/field_width_stats_u18_2026-12-09/bayes_log2_fwhm.tsv (field sustained, variant 'with SE', level overall/'area')
+V1	28	5.089	5.805	4.258	8.063	0	10	28	notes/data/field_width_stats_u18_2026-12-09/cells.tsv	notes/data/field_width_stats_u18_2026-12-09/bayes_log2_fwhm.tsv (field sustained, variant 'with SE', level overall/'area')
+V2	28	4.969	5.271	3.964	7.031	1	6	28	notes/data/field_width_stats_u18_2026-12-09/cells.tsv	notes/data/field_width_stats_u18_2026-12-09/bayes_log2_fwhm.tsv (field sustained, variant 'with SE', level overall/'area')
+V3	28	5.018	5.103	3.786	6.691	2	5	28	notes/data/field_width_stats_u18_2026-12-09/cells.tsv	notes/data/field_width_stats_u18_2026-12-09/bayes_log2_fwhm.tsv (field sustained, variant 'with SE', level overall/'area')
+V3AB	27	3.790	3.968	2.892	5.822	5	4	27	notes/data/field_width_stats_u18_2026-12-09/cells.tsv	notes/data/field_width_stats_u18_2026-12-09/bayes_log2_fwhm.tsv (field sustained, variant 'with SE', level overall/'area')
+IPS	25	5.591	4.719	3.302	6.782	2	5	25	notes/data/field_width_stats_u18_2026-12-09/cells.tsv	notes/data/field_width_stats_u18_2026-12-09/bayes_log2_fwhm.tsv (field sustained, variant 'with SE', level overall/'area')
+hV4	28	3.345	4.852	3.548	6.703	5	5	28	notes/data/field_width_stats_u18_2026-12-09/cells.tsv	notes/data/field_width_stats_u18_2026-12-09/bayes_log2_fwhm.tsv (field sustained, variant 'with SE', level overall/'area')
+VO	21	2.959	4.172	2.949	5.800	8	3	21	notes/data/field_width_stats_u18_2026-12-09/cells.tsv	notes/data/field_width_stats_u18_2026-12-09/bayes_log2_fwhm.tsv (field sustained, variant 'with SE', level overall/'area')
+LO	28	5.131	5.344	3.922	7.542	3	5	28	notes/data/field_width_stats_u18_2026-12-09/cells.tsv	notes/data/field_width_stats_u18_2026-12-09/bayes_log2_fwhm.tsv (field sustained, variant 'with SE', level overall/'area')
+TO	28	3.111	3.711	2.566	5.298	5	2	28	notes/data/field_width_stats_u18_2026-12-09/cells.tsv	notes/data/field_width_stats_u18_2026-12-09/bayes_log2_fwhm.tsv (field sustained, variant 'with SE', level overall/'area')
