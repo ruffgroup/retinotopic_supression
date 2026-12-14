@@ -62,12 +62,19 @@ FACEMASK = str(files('pydeface').joinpath('data/facemask.nii.gz'))
 MASK_THRESHOLD = 0.99
 SHIFT_UP_MM = float(os.environ.get('RS_DEFACE_SHIFT_UP_MM', 15))
 BRAIN_MARGIN_MM = 5.0
-MASK_VERSION = 'v1'
-R_HEADER_MIN = 0.5
+MASK_VERSION = 'v2'
+# A grid mapping must correlate this well with its same-contrast target (sub-03: 0.92-0.96);
+# the header mapping is preferred unless FLIRT is clearly better.
+R_MIN = 0.85
+
+# sub-04: the released ses-1 *_T1w is a re-made image on the T2w grid (fMRIPrep used it);
+# the original UNI image, on the grid of the two inversions, is kept as *.bak.gz. It is not
+# released; it only maps the inversion grid to fMRIPrep space (same contrast as fMRIPrep's T1w).
+BRIDGE_UNI = {('04', 'ses-1'): 'sub-04/ses-1/anat/sub-04_ses-1_T1w.nii.gz.bak.gz'}
 
 
 def method_description(mapping):
-    return (f'pydeface template face mask registered with FSL FLIRT (mutual information) to the '
+    return (f'pydeface template face mask registered with FSL FLIRT (mutual information, zero voxels weighted out) to the '
             f'fMRIPrep 25.2.3 T1w (mask < {MASK_THRESHOLD} removed), extended {SHIFT_UP_MM:g} mm upward '
             f'outside a {BRAIN_MARGIN_MM:g}-mm margin around the fMRIPrep brain mask, carried into the '
             f'raw grid via {mapping}; voxels set to 0 at the stored-voxel level, all other voxels '
@@ -109,10 +116,22 @@ def corr_in_head(ref_img, vox2vox, img):
     return float(np.corrcoef(ref_in[m], raw[m])[0, 1])
 
 
+def nonzero_mask(fn, tmpdir):
+    """Weight for FLIRT: the non-zero voxels of `fn`. fMRIPrep's sub-04 T1w has zero-filled
+    corner wedges (resampled image) whose hard edges pulled the template registration into
+    the frontal lobe; weighting them out fixed it (23139 -> 0 brain voxels removed)."""
+    out = op.join(tmpdir, op.basename(fn).replace('.nii.gz', '') + '_nonzero.nii.gz')
+    if not op.exists(out):
+        img = nib.load(fn)
+        nib.Nifti1Image((np.asanyarray(img.dataobj) != 0).astype(np.uint8), img.affine).to_filename(out)
+    return out
+
+
 def flirt_vox2vox(moving_fn, ref_fn, tmpdir, tag):
     """Rigid FLIRT moving -> ref; return raw-voxel(moving) -> voxel(ref) and the .mat."""
     mat = op.join(tmpdir, f'{tag}.mat')
-    run(['flirt', '-in', moving_fn, '-ref', ref_fn, '-omat', mat, '-dof', '6', '-cost', 'mutualinfo'])
+    run(['flirt', '-in', moving_fn, '-ref', ref_fn, '-refweight', nonzero_mask(ref_fn, tmpdir),
+         '-omat', mat, '-dof', '6', '-cost', 'mutualinfo'])
     M = np.loadtxt(mat)
     mov, ref = nib.load(moving_fn), nib.load(ref_fn)
     return np.linalg.inv(fsl_scaled_vox(ref)) @ M @ fsl_scaled_vox(mov), mat
@@ -158,7 +177,8 @@ def ref_removal_mask(subject, ref_fn, brain, tmpdir):
     local = op.join(tmpdir, 'preproc_T1w.nii.gz')
     shutil.copyfile(ref_fn, local)
     mat = op.join(tmpdir, 'template_to_preproc.mat')
-    run(['flirt', '-in', TEMPLATE, '-ref', local, '-omat', mat, '-cost', 'mutualinfo',
+    run(['flirt', '-in', TEMPLATE, '-ref', local, '-refweight', nonzero_mask(local, tmpdir),
+         '-omat', mat, '-cost', 'mutualinfo',
          '-out', op.join(tmpdir, 'template_reg.nii.gz')])
     warped = op.join(tmpdir, 'facemask_warped.nii.gz')
     run(['flirt', '-in', FACEMASK, '-ref', local, '-applyxfm', '-init', mat, '-out', warped])
@@ -225,6 +245,53 @@ def render(defaced_fn, removed, brain, out_png, title):
     np.savez_compressed(out_png.replace('.png', '_renders.npz'), front=front, side=side)
 
 
+# ---------------------------------------------------------------- grid -> fMRIPrep space
+
+def map_grid(subject, prim, ref, ref_fn, t2_fn, mapped, images, tmpdir, gname):
+    """raw-voxel -> fMRIPrep-T1w-voxel mapping of one grid, scored against a same-contrast target.
+
+    - T1w (UNI) -> fMRIPrep T1w; T2w -> fMRIPrep T2w (on the T1w grid).
+    - inversion-only grid with a bridge UNI image on the same grid (sub-04 ses-1) -> the bridge
+      is mapped to the fMRIPrep T1w.
+    - other inversion-only grid -> rigid FLIRT to the same inversion of an already mapped grid
+      (another session), composed with that grid's mapping.
+    For the first two, the header mapping and FLIRT are both scored; headers are used if
+    r >= R_MIN and not clearly worse than FLIRT."""
+    moving_fn, moving_img = prim['src'], prim['img']
+    bridge = BRIDGE_UNI.get((subject, prim['ses']))
+    if prim['suffix'].startswith('inv') and bridge:
+        moving_fn = op.join(tmpdir, 'bridge_T1w.nii.gz')
+        shutil.copyfile(op.join(SOURCE, bridge), moving_fn)
+        moving_img = nib.load(moving_fn)
+        assert moving_img.shape == prim['img'].shape and np.allclose(moving_img.affine, prim['img'].affine, atol=1e-4)
+        target, target_desc = ref_fn, f'the fMRIPrep T1w via the original UNI image ({op.basename(bridge)})'
+    elif prim['suffix'].startswith('inv'):
+        same = [im for im in images if im['suffix'] == prim['suffix'] and im['rel'] in mapped]
+        assert same, f'{gname}: no mapped {prim["suffix"]} to register to'
+        other = same[0]
+        v2v_reg, mat = flirt_vox2vox(prim['src'], other['src'], tmpdir, gname)
+        r = corr_in_head(other['img'], v2v_reg, prim['img'])
+        shutil.copyfile(mat, op.join(WORK, 'deface_masks', f'sub-{subject}', f'{gname}_flirt.mat'))
+        return dict(primary=prim['rel'], reference=other['rel'], r_header=float('nan'), r_flirt=r, r_used=r,
+                    method=f'rigid FLIRT registration to {op.basename(other["rel"])}, then its mapping',
+                    vox2vox=(mapped[other['rel']] @ v2v_reg).tolist())
+    elif prim['suffix'] == 'T2w' and t2_fn is not None:
+        target, target_desc = t2_fn, 'the fMRIPrep T2w'
+    else:
+        target, target_desc = ref_fn, 'the fMRIPrep T1w'
+    target_img = nib.load(target)
+    v2v_h = np.linalg.inv(ref.affine) @ moving_img.affine
+    r_h = corr_in_head(target_img, v2v_h, moving_img)
+    v2v_f, mat = flirt_vox2vox(moving_fn, target, tmpdir, gname)
+    r_f = corr_in_head(target_img, v2v_f, moving_img)
+    shutil.copyfile(mat, op.join(WORK, 'deface_masks', f'sub-{subject}', f'{gname}_flirt.mat'))
+    use_header = r_h >= R_MIN and r_h >= r_f - 0.02
+    return dict(primary=prim['rel'], reference=op.relpath(target, SOURCE), r_header=r_h, r_flirt=r_f,
+                r_used=r_h if use_header else r_f,
+                method=('image headers' if use_header else 'rigid FLIRT registration') + f' ({target_desc})',
+                vox2vox=(v2v_h if use_header else v2v_f).tolist())
+
+
 # ---------------------------------------------------------------- main
 
 def main(subject):
@@ -273,34 +340,28 @@ def main(subject):
 
         for g in groups:
             g.sort(key=lambda im: ANAT_SUFFIXES.index(im['suffix']))
+        # groups with a UNI/T2w image first: an inversion-only grid may be registered to a
+        # same-suffix image of an already mapped grid
+        groups.sort(key=lambda g: g[0]['suffix'].startswith('inv'))
+        mapped = {}   # rel -> vox2vox (raw voxel -> fMRIPrep T1w voxel)
+        for g in groups:
             prim = g[0]
             gname = f'sub-{subject}_{prim["ses"]}_grid-{prim["suffix"]}'
             map_fn = op.join(mask_dir, f'{gname}_vox2vox.json')
             if op.exists(map_fn):
                 with open(map_fn) as f:
                     mapping = json.load(f)
-                v2v = np.array(mapping['vox2vox'])
             else:
-                use_t2 = prim['suffix'] == 'T2w' and t2_fn is not None
-                reg_ref_fn = t2_fn if use_t2 else ref_fn
-                reg_ref = nib.load(reg_ref_fn)
-                v2v_h = np.linalg.inv(ref.affine) @ prim['img'].affine
-                r_h = corr_in_head(reg_ref, v2v_h, prim['img'])
-                v2v_f, mat = flirt_vox2vox(prim['src'], reg_ref_fn, tmpdir, gname)
-                r_f = corr_in_head(reg_ref, v2v_f, prim['img'])
-                use_header = r_h >= R_HEADER_MIN and r_h >= r_f - 0.05
-                mapping = dict(primary=prim['rel'], reference=op.relpath(reg_ref_fn, SOURCE),
-                               r_header=r_h, r_flirt=r_f,
-                               method='image headers' if use_header else
-                               f'rigid FLIRT registration to the fMRIPrep {"T2w" if use_t2 else "T1w"}',
-                               vox2vox=(v2v_h if use_header else v2v_f).tolist())
-                v2v = np.array(mapping['vox2vox'])
+                mapping = map_grid(subject, prim, ref, ref_fn, t2_fn, mapped, images, tmpdir, gname)
                 makedirs_for(map_fn)
                 with open(map_fn, 'w') as f:
                     json.dump(mapping, f, indent=2)
-                shutil.copyfile(mat, map_fn.replace('_vox2vox.json', '_flirt.mat'))
+            v2v = np.array(mapping['vox2vox'])
+            for im in g:
+                mapped[im['rel']] = v2v
             print(f'{gname}: {mapping["method"]} (r_header={mapping["r_header"]:.3f}, '
-                  f'r_flirt={mapping["r_flirt"]:.3f}) for {[im["suffix"] for im in g]}', flush=True)
+                  f'r_flirt={mapping["r_flirt"]:.3f}, r_used={mapping["r_used"]:.3f}) '
+                  f'for {[im["suffix"] for im in g]}', flush=True)
 
             for im in g:
                 img, shape = im['img'], im['img'].shape[:3]
@@ -320,7 +381,7 @@ def main(subject):
                 head = head_mask(np.asanyarray(img.dataobj).astype(np.float32))
                 row = dict(subject=subject, session=im['ses'], suffix=im['suffix'], file=im['rel'],
                            grid_primary=prim['suffix'], mapping=mapping['method'],
-                           r_header=mapping['r_header'], r_flirt=mapping['r_flirt'],
+                           r_header=mapping['r_header'], r_flirt=mapping['r_flirt'], r_used=mapping['r_used'],
                            verify_ok=True, n_removed=int(removed.sum()),
                            frac_head_voxels_removed=float((removed & head).sum() / head.sum()),
                            brain_voxels_removed=int((removed & brain).sum()),
@@ -329,7 +390,7 @@ def main(subject):
                            defacing_method=method_description(mapping['method']))
                 render(dst, removed, brain,
                        op.join(WORK, 'qc', f'sub-{subject}', name.replace('.nii.gz', '.png')),
-                       f'{name}  ({mapping["method"]}; r={mapping["r_header"] if mapping["method"] == "image headers" else mapping["r_flirt"]:.2f})')
+                       f'{name}  ({mapping["method"]}; r={mapping["r_used"]:.2f})')
                 print({k: row[k] for k in ('file', 'frac_head_voxels_removed', 'brain_voxels_removed',
                                            'dilated_brain_voxels_removed')}, flush=True)
                 rows.append(row)

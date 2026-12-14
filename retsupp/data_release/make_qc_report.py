@@ -52,8 +52,7 @@ def main(qc_dir):
     qc.loc[qc['dilated_brain_voxels_removed'] > 0, 'flag'] += 'removal within 3 voxels of brain; '
     qc.loc[qc['frac_head_voxels_removed'] < 0.02, 'flag'] += 'almost nothing removed; '
     qc.loc[qc['frac_head_voxels_removed'] > 0.35, 'flag'] += 'over 35% of head removed; '
-    r_used = np.where(qc['mapping'] == 'image headers', qc['r_header'], qc['r_flirt'])
-    qc.loc[r_used < 0.5, 'flag'] += 'mapping r < 0.5; '
+    qc.loc[qc['r_used'] < 0.85, 'flag'] += 'mapping r < 0.85; '
     montages = [montage(qc_dir, qc, s) for s in qc['suffix'].unique()]
 
     parts = ['<html><head><meta charset="utf-8"><title>Defacing QC</title><style>'
@@ -66,7 +65,7 @@ def main(qc_dir):
              'in front of / below the brain (cyan); no frontal or temporal pole clipped.</p>',
              '<h2>Flagged</h2>']
     flagged = qc[qc['flag'] != '']
-    cols = ['file', 'mapping', 'r_header', 'r_flirt', 'frac_head_voxels_removed', 'brain_voxels_removed',
+    cols = ['file', 'mapping', 'r_header', 'r_flirt', 'r_used', 'frac_head_voxels_removed', 'brain_voxels_removed',
             'dilated_brain_voxels_removed', 'flag']
     parts.append(flagged[cols].to_html(index=False, float_format='%.3f') if len(flagged) else '<p>None</p>')
     parts.append('<h2>Montages</h2>' + ''.join(f'<h3>{m}</h3><img src="{m}">' for m in montages))
