@@ -139,15 +139,22 @@ def weight_args(weight, ref_fn, tmpdir):
     return ['-refweight', nonzero_mask(ref_fn, tmpdir)] if weight == 'nonzero' else []
 
 
+# Rigid-registration variants. FLIRT's default search ignores the image positions and failed for
+# several session-2 T2w images (r 0.33-0.48); starting from the scanner coordinates (-usesqform,
+# the head moved little between sessions), with or without the search, fixes those.
+RIGID_VARIANTS = {'none': [], 'nonzero': None, 'sqform': ['-usesqform'], 'sqform_nosearch': ['-usesqform', '-nosearch']}
+
+
 def flirt_vox2vox(moving_fn, ref_fn, tmpdir, tag):
-    """Rigid FLIRT moving -> ref (6 dof, mutual information), with and without the non-zero
-    weight; the variant whose resampled ref correlates best with the moving image in its head
-    wins. Returns raw-voxel(moving) -> voxel(ref), the .mat, r and the variant."""
+    """Rigid FLIRT moving -> ref (6 dof, mutual information) in each of RIGID_VARIANTS; the variant
+    whose resampled ref correlates best with the moving image in its head wins. Returns
+    raw-voxel(moving) -> voxel(ref), the .mat, r and the variant."""
     mov, ref = nib.load(moving_fn), nib.load(ref_fn)
     best = None
-    for weight in FLIRT_WEIGHTS:
+    for weight, extra in RIGID_VARIANTS.items():
+        extra = weight_args('nonzero', ref_fn, tmpdir) if extra is None else extra
         mat = op.join(tmpdir, f'{tag}_{weight}.mat')
-        run(['flirt', '-in', moving_fn, '-ref', ref_fn, *weight_args(weight, ref_fn, tmpdir),
+        run(['flirt', '-in', moving_fn, '-ref', ref_fn, *extra,
              '-omat', mat, '-dof', '6', '-cost', 'mutualinfo'])
         v2v = np.linalg.inv(fsl_scaled_vox(ref)) @ np.loadtxt(mat) @ fsl_scaled_vox(mov)
         r = corr_in_head(ref, v2v, mov)
