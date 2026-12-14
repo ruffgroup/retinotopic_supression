@@ -120,10 +120,12 @@ def flirt_vox2vox(moving_fn, ref_fn, tmpdir, tag):
 
 # ---------------------------------------------------------------- face mask in fMRIPrep space
 
-def fmriprep_anat(subject, desc_suffix):
-    found = [f for f in glob.glob(op.join(SOURCE, 'derivatives', 'fmriprep', f'sub-{subject}', '**', 'anat',
-                                          f'sub-{subject}*_desc-{desc_suffix}.nii.gz'), recursive=True)
-             if '_space-' not in op.basename(f)]
+def fmriprep_anat(subject, desc_suffix, single=True):
+    found = sorted(f for f in glob.glob(op.join(SOURCE, 'derivatives', 'fmriprep', f'sub-{subject}', '**', 'anat',
+                                                f'sub-{subject}*_desc-{desc_suffix}.nii.gz'), recursive=True)
+                   if '_space-' not in op.basename(f))
+    if not single:
+        return found
     assert len(found) <= 1, found
     return found[0] if found else None
 
@@ -233,12 +235,16 @@ def main(subject):
     ref = nib.load(ref_fn)
     brain_ref = np.asanyarray(nib.load(ref_fn.replace('_desc-preproc_T1w', '_desc-brain_mask')).dataobj) > 0
     brain_dil_ref = ndimage.binary_dilation(brain_ref, iterations=3)
-    t2_fn = fmriprep_anat(subject, 'preproc_T2w')
-    if t2_fn is not None:
-        t2 = nib.load(t2_fn)
-        if not (t2.shape == ref.shape and np.allclose(t2.affine, ref.affine, atol=1e-4)):
-            print(f'fMRIPrep T2w not on the T1w grid, not used: {t2_fn}')
-            t2_fn = None
+    # fMRIPrep's T2w on the T1w grid (sub-04 has two from different runs; the best-correlating
+    # one is used as the registration target for the raw T2w images)
+    t2_fn = None
+    for f in fmriprep_anat(subject, 'preproc_T2w', single=False):
+        t2 = nib.load(f)
+        if t2.shape == ref.shape and np.allclose(t2.affine, ref.affine, atol=1e-4):
+            t2_fn = t2_fn or f
+            print(f'fMRIPrep T2w on the T1w grid: {f}' + ('' if t2_fn == f else ' (not used)'))
+        else:
+            print(f'fMRIPrep T2w not on the T1w grid, not used: {f}')
 
     mask_dir = op.join(WORK, 'deface_masks', f'sub-{subject}')
     rows = []
