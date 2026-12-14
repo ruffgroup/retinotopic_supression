@@ -153,7 +153,9 @@ def readme(df, participants):
         f'{int((~df["excluded"]).sum())} trials; {int((df["exclusion_reason"] == "error").sum())} errors and '
         f'{int((df["exclusion_reason"] == "no_response").sum())} trials without a response are excluded. The '
         f'intertrial-priming and trial-wise analyses further require {RT_MIN:g} s <= rt <= {RT_MAX:g} s '
-        f'(`rt_in_range == True`: {int(df["rt_in_range"].sum())} trials).',
+        f'(`rt_in_range == True`: {int(df["rt_in_range"].sum())} trials'
+        + ('; no correct response falls outside this range' if df['rt_in_range'].sum() == (~df['excluded']).sum()
+           else '') + ').',
         '',
         '## Columns of `retsupp_behavior.tsv`',
         '',
@@ -207,6 +209,7 @@ def main(bids_folder, out):
     p = pd.read_csv(op.join(bids_folder, 'participants.tsv'), sep='\t')
     p = p[p['participant_id'].isin(df['subject'].unique())][['participant_id', 'age', 'sex', 'handedness']]
     assert len(p) == 28
+    p['age'] = p['age'].astype('Int64')
     p.to_csv(op.join(out, 'participants.tsv'), sep='\t', index=False, na_rep='n/a')
     with open(op.join(out, 'README.md'), 'w') as f:
         f.write(readme(df, p))
