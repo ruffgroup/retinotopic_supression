@@ -66,8 +66,9 @@ MASK_VERSION = 'v3'
 # A grid mapping must correlate this well with its same-contrast target (sub-03: 0.92-0.96);
 # the header mapping is preferred unless FLIRT is clearly better.
 R_MIN = 0.85
-# Plausible fraction of the head (fMRIPrep T1w) covered by the template face mask (sub-03: 0.19).
-FRAC_HEAD_RANGE = (0.05, 0.35)
+# Plausible fraction of the head (fMRIPrep T1w) covered by the template face mask (successful
+# registrations: 0.04-0.13; failed ones < 0.025 or into the brain).
+FRAC_HEAD_RANGE = (0.03, 0.35)
 
 # sub-04: the released ses-1 *_T1w is a re-made image on the T2w grid (fMRIPrep used it);
 # the original UNI image, on the grid of the two inversions, is kept as *.bak.gz. It is not
@@ -125,8 +126,9 @@ def nonzero_mask(fn, tmpdir):
     registrations, so both variants are run and scored (FLIRT_WEIGHTS)."""
     out = op.join(tmpdir, op.basename(fn).replace('.nii.gz', '') + '_nonzero.nii.gz')
     if not op.exists(out):
-        img = nib.load(fn)
-        nib.Nifti1Image((np.asanyarray(img.dataobj) != 0).astype(np.uint8), img.affine).to_filename(out)
+        # fslmaths keeps the reference's header (a mask written by nibabel with only the affine gave
+        # FLIRT a broken weighting: almost no face removed)
+        run(['fslmaths', fn, '-abs', '-bin', out])
     return out
 
 
@@ -214,9 +216,11 @@ def ref_removal_mask(subject, ref_fn, brain, tmpdir):
         print(f'  template weight={weight}: r={c["r_template"]:.3f} brain voxels={c["brain_voxels"]} '
               f'head removed={c["frac_head"]:.3f} valid={c["valid"]}', flush=True)
         cands.append(c)
+    # pydeface's own registration (no weight) unless it fails the checks; the template-to-image
+    # correlation does not separate good from failed registrations, so it is recorded, not used
     valid = [c for c in cands if c['valid']]
     assert valid, f'sub-{subject}: no valid template registration {[(c["weight"], c["brain_voxels"], c["frac_head"]) for c in cands]}'
-    best = max(valid, key=lambda c: c['r_template'])
+    best = valid[0]
     m = extend_upward(best['removed'], ref, brain)
     makedirs_for(out)
     nib.Nifti1Image(m.astype(np.uint8), ref.affine).to_filename(out)
