@@ -235,8 +235,8 @@ def main(subject):
     ref = nib.load(ref_fn)
     brain_ref = np.asanyarray(nib.load(ref_fn.replace('_desc-preproc_T1w', '_desc-brain_mask')).dataobj) > 0
     brain_dil_ref = ndimage.binary_dilation(brain_ref, iterations=3)
-    # fMRIPrep's T2w on the T1w grid (sub-04 has two from different runs; the best-correlating
-    # one is used as the registration target for the raw T2w images)
+    # fMRIPrep's T2w on the T1w grid (sub-04 has two on disk; the first on the T1w grid,
+    # in sorted order, is the registration target for the raw T2w images)
     t2_fn = None
     for f in fmriprep_anat(subject, 'preproc_T2w', single=False):
         t2 = nib.load(f)
