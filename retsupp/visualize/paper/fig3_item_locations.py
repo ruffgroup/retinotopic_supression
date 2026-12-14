@@ -39,7 +39,13 @@ ITEMS = [('target', 'Target', TARGET), ('distractor', 'Distractor', DISTRACTOR),
 LOC_TYPES = [('hp', 'HP'), ('next', 'Next to HP'), ('opposite', 'Opposite')]
 REL_FOLDER = 'notes/data/event_deconv_relative_2026-11'
 REL_DCT_FOLDER = 'notes/data/event_deconv_relative_dct_2026-11'
-ROW2_TITLE = 'Where the item is: in early areas, least response at HP, less next to it than opposite it, for every item type'
+ROW2_TITLE = 'Where the item is: least response at the HP location, for every item type'
+# Precision-weighted Bayesian model per pathway and all areas (Supplementary Table S1, section 1; ``fig3_meta
+# --unit-own-data``): each participant's window contrast weighted by its leave-one-run-out jackknife SE,
+# estimate ~ Student-t(nu, mu, sqrt(SE^2 + tau^2)), n = 28.
+BAYES_UNITS = 'notes/data/fig3_meta_units_2026-11-25/own_data_units.tsv'
+BAYES_LOC = [('hp_opp', 'HP − opposite (abs)', 'hp', 'opposite'), ('hp_next', 'HP − next (abs)', 'hp', 'next'),
+             ('next_opp', 'next − opposite (abs)', 'next', 'opposite')]
 
 LEGEND = """
 **Figure 3. At the item locations, without a model: more response to the target and the distractor, and, in early areas, least response at the high-probability (HP) location, less next to it than opposite it, for every item.** All panels: deconvolved response (nideconv, Fourier basis) around search onset of voxels whose pRF centre lies within 2° of an item location (inset in a: the display with one such pRF on an item, and the response it gives), ROIs pooled weighted by voxel count, each subject's pre-onset mean (−4 to 0 s) subtracted; mean over subjects ± SEM (n = 30). Pathways: early, V1–V3 (solid lines in b, c); dorsal, V3AB and IPS (dashed); occipitotemporal, hV4, VO, LO and TO (dotted). Grey band: the window tested, {w0:.1f}–{w1:.1f} s. a, Response at a pRF's item location when the target, the distractor or a neutral item is there, all at low-probability (LP) locations, all nine ROIs pooled. b, Target minus neutral item per pathway (both averaged over HP and LP locations). c, Distractor minus neutral item per pathway (both at LP locations). Stars in b, c: the mean over the window against 0, paired Wilcoxon signed-rank test, two-sided, Benjamini-Hochberg over the three pathways per panel; {diff_tests}. d, e, Where the item lies relative to the run's HP location (HP rotates between runs, so each location is labelled per run): HP (purple), next to HP (the two neighbouring LP locations, left and right seen from fixation facing HP, pooled; mid purple) or opposite HP (light purple, dashed line in d), colours and order as Fig. 6; deconvolved with the item type × location type as twelve event types. d, Each location type minus the mean of the four locations, item types pooled, per pathway. e, Each location type relative to the mean of the four locations over the window, item types pooled, in % of each subject's mean response over the four locations and three item types in that pathway; mean ± within-subject SEM (dorsal pathway: n = 28 in b, c, two subjects lack dorsal voxels at some item location; n = {n_dor} in d, e, where sub-30 is also left out because its mean dorsal response is not positive, so a percentage of it is undefined). Brackets: planned contrasts on the mean over item types, paired Wilcoxon signed-rank test, two-sided, uncorrected, with their p value: HP vs next to HP and HP vs opposite in every pathway, next to HP vs opposite where p < .05 (* p < .05, ** p < .01). The item types do not differ in their location effect (location type × item type below), so they are pooled. Per item type (target, distractor, neutral), HP − next and next − opposite: {items}. Per pathway, repeated-measures ANOVA location type (HP, next, opposite) × item type (target, distractor, neutral), with the planned contrasts (mean ± SEM over subjects): {rel}. HP against all three LP locations (the earlier HP vs LP deconvolution, two event types per item; ANOVA location (HP, LP) × item type): main effect of location {hplp}; location × item {inter}. DCT basis (robustness), b, c and HP vs LP: {dct} Location types, DCT basis: {rel_dct}.
@@ -52,6 +58,22 @@ def stars(p):
 
 def fmt_p(p):
     return 'p < .001' if p < .001 else f'p = {p:.3f}'.replace('0.', '.')
+
+
+def bstars(P):
+    """Stars for the posterior probability of the sign, as Fig. 5: * > .975, ** > .995, *** > .9995."""
+    return '***' if P > .9995 else '**' if P > .995 else '*' if P > .975 else ''
+
+
+def fmt_P(P):
+    return 'P > .999' if P > .9995 else f'P = {P:.3f}'.replace('0.', '.', 1)
+
+
+def load_bayes(path=BAYES_UNITS):
+    """Posterior summaries per unit (Early, Dorsal, Occipitotemporal, All areas) and term, with P(sign)."""
+    b = pd.read_csv(path, sep='\t')
+    b['P'] = b[['p_gt0', 'p_lt0']].max(1)
+    return b.set_index(['unit', 'term'])
 
 
 def item_pair(p, term):
@@ -278,14 +300,16 @@ def panel_raw(ax, pa):
     ax.set_ylabel('Response (% signal)')
 
 
-def panel_diff(ax, d, ylabel=True, col=FG):
-    """Pathways as line styles (solid early, dashed dorsal, dotted occipitotemporal) in the panel's colour."""
+def panel_diff(ax, d, ylabel=True, col=FG, bayes=None, term=None):
+    """Pathways as line styles (solid early, dashed dorsal, dotted occipitotemporal) in the panel's colour. Stars: the
+    precision-weighted Bayesian model's P(sign) of the window contrast (``bayes``, ``term``) if given, else Wilcoxon q."""
     for k, grp in enumerate(PATHWAY):
         g = d[grp]['tc']
         ax.fill_between(g.mean().index, g.mean() - g.sem(), g.mean() + g.sem(), color=col, alpha=.13, lw=0)
         ax.plot(g.mean().index, g.mean().values, color=col, lw=1.3, ls=PATH_LS[grp])
         y = .955 - k * .12
-        ax.text(.5, y - .015, stars(d[grp]['q']), transform=ax.transAxes, color=col, fontsize=8.5, ha='right',
+        st = bstars(bayes.loc[(grp, term), 'P']) if bayes is not None else stars(d[grp]['q'])
+        ax.text(.5, y - .015, st, transform=ax.transAxes, color=col, fontsize=8.5, ha='right',
                 va='center')
         ax.plot([.52, .62], [y, y], transform=ax.transAxes, color=col, lw=1.3, ls=PATH_LS[grp])
         ax.text(.65, y, SHORT[grp], transform=ax.transAxes, color=FG, fontsize=6.5, ha='left', va='center')
@@ -335,55 +359,52 @@ def panel_loc_tc(ax, t, name, ylim=(-.125, .1)):
     ax.set_title(SHORT[name], fontsize=6.5, color=FG, pad=2)
 
 
-def panel_loc_types(ax, cells, res, key_y=1.27):
-    """e: per pathway, each location type relative to the mean of the four locations (% of the mean response), item
-    types pooled; mean ± within-subject SEM; brackets where a planned contrast has p < .05 (Fourier)."""
-    import matplotlib.transforms as mtrans
+def panel_loc_bayes(ax, bayes, key_y=1.27):
+    """e: per pathway and all areas, HP and next to HP relative to opposite HP (% signal, items pooled): posterior mean
+    and 95% HDI of the precision-weighted Bayesian model; opposite HP is the reference (0). Brackets: the three location
+    contrasts with their posterior probability of the sign and stars as Fig. 5."""
     order = list(PATHWAY) + ['All areas']
-    off = {'hp': -.26, 'next': 0., 'opposite': .26}
-    pairs = [('hp_next', 'hp', 'next'), ('next_opp', 'next', 'opposite'), ('hp_opp', 'hp', 'opposite')]
-    STEP_E = 5.6   # % between bracket rows: room for the p-value label
-    tops, lows = [], []
+    off = {'hp': -.27, 'next': 0., 'opposite': .27}
+    STEP = .043   # % signal between bracket rows: room for the P label
+    tops, lows, shown = [], [], {}
     for i, g in enumerate(order):
         x0 = i + (.4 if g == 'All areas' else 0)
-        x = cells[cells.grp == g].pivot_table(index='subject', columns='loc', values='r')   # mean over item types
-        m4 = x[['hp', 'nextleft', 'nextright', 'opposite']].mean(1)
-        v = pd.DataFrame({'hp': x.hp - m4, 'next': (x.nextleft + x.nextright) / 2 - m4, 'opposite': x.opposite - m4})
-        k = v.shape[1]
-        norm = v.sub(v.mean(1), axis=0)
-        se = norm.std(ddof=1) / np.sqrt(len(v)) * np.sqrt(k / (k - 1))
+        pt = {'opposite': (0., 0., 0.)}
+        for c, term in (('hp', 'HP − opposite (abs)'), ('next', 'next − opposite (abs)')):
+            r = bayes.loc[(g, term)]
+            pt[c] = (r['mean'], r.hdi_lo, r.hdi_hi)
         for c, _ in LOC_TYPES:
-            ax.errorbar(x0 + off[c], v[c].mean(), yerr=se[c], fmt='o', ms=4.5, color=LOC_COLORS[c], mec=LOC_EDGE[c], mew=.6,
-                        lw=1.2, capsize=0, zorder=3)
-        top = (v.mean() + se).max()
-        lows.append((v.mean() - se).min())
-        level = 0
-        for key, a_, b_ in pairs:
-            p_ = res.loc[g, f'{key}_p']
-            if key == 'next_opp' and p_ >= .05:
-                continue
-            y = top + 1.4 + level * STEP_E
+            m, lo, hi = pt[c]
+            if c == 'opposite':
+                ax.plot(x0 + off[c], 0, 'o', ms=4.5, color=LOC_COLORS[c], mec=LOC_EDGE[c], mew=.6, zorder=3)
+            else:
+                ax.errorbar(x0 + off[c], m, yerr=[[m - lo], [hi - m]], fmt='o', ms=4.5, color=LOC_COLORS[c],
+                            mec=LOC_EDGE[c], mew=.6, lw=1.2, capsize=0, zorder=3)
+        top = max(v[2] for v in pt.values())
+        lows.append(min(v[1] for v in pt.values()))
+        for level, (key, term, a_, b_) in enumerate([BAYES_LOC[1], BAYES_LOC[2], BAYES_LOC[0]]):
+            r = bayes.loc[(g, term)]
+            y = top + .025 + level * STEP
             xa, xb = x0 + off[a_], x0 + off[b_]
-            ax.plot([xa, xa, xb, xb], [y - .9, y, y, y - .9], color=FG, lw=.6)
-            st = stars(p_)
-            ax.text((xa + xb) / 2, y + .4, f'p = {p_:.3f}'.replace('0.', '.', 1) + (f' {st}' if st else ''),
-                    ha='center', va='bottom', fontsize=6, color=FG)
-            level += 1
-        tops.append(top + 1.4 + level * STEP_E)
+            ax.plot([xa, xa, xb, xb], [y - .008, y, y, y - .008], color=FG, lw=.6)
+            st = bstars(r.P)
+            ax.text((xa + xb) / 2, y + .003, fmt_P(r.P) + (f' {st}' if st else ''), ha='center', va='bottom', fontsize=5.5,
+                    color=FG)
+            shown[(g, key)] = r
+        tops.append(top + .025 + 3 * STEP)
     ax.axhline(0, color='.6', lw=.7, ls='--', zorder=0)
     ax.axvline(len(order) - 1.5 + .2, color='.85', lw=.6, zorder=0)
     ax.set_xticks([i + (.4 if g == 'All areas' else 0) for i, g in enumerate(order)])
     ax.set_xticklabels([SHORT[g] for g in order], fontsize=6.5)
     ax.set_xlim(-.5, len(order) - .1)
-    lo, hi = np.floor(min(lows)) - 1, max(tops) + .5
+    lo, hi = min(lows) - .01, max(tops)
     ax.set_ylim(lo, hi)
-    ticks = [t for t in range(-30, 31, 10) if lo <= t <= hi]
+    ticks = [t for t in np.round(np.arange(-.3, .31, .1), 1) if lo <= t <= hi]
     ax.set_yticks(ticks)
-    ax.set_yticklabels([f'{t}'.replace('-', '−') for t in ticks])
+    ax.set_yticklabels([f'{t:.1f}'.replace('-', '−').replace('0.', '.') if t else '0' for t in ticks])
     ax.spines['left'].set_bounds(lo, max(ticks))
-    ax.set_ylabel('Response vs mean of\nthe four locations (%)')
+    ax.set_ylabel('Response vs opposite\nHP (% signal)')
     offset_spines(ax)
-    # Key above the panel: the display icons for the three location types (HP ringed purple at the top, the type filled).
     fig = ax.figure
     fig.canvas.draw()
     bb = ax.get_window_extent()
@@ -394,7 +415,7 @@ def panel_loc_types(ax, cells, res, key_y=1.27):
         loc_icon(ax, (x, key_y - h / 2, w_, h), {c})
         ax.text(x + w_ + .025, key_y, lab, transform=ax.transAxes, fontsize=6.5,
                 color=LOC_TEXT[c], va='center', ha='left')
-    return max(tops)
+    return shown
 
 
 def header(fig, y, text, x0=.012, x1=.99):
@@ -403,7 +424,7 @@ def header(fig, y, text, x0=.012, x1=.99):
 
 
 def main(folder, name='fig3_item_locations', stats_only=False, dct_folder='notes/data/event_deconv_dct_2026-11',
-         rel_folder=REL_FOLDER, rel_dct_folder=REL_DCT_FOLDER):
+         rel_folder=REL_FOLDER, rel_dct_folder=REL_DCT_FOLDER, bayes_units=BAYES_UNITS):
     pw, dt, dd, hl, diff, res = all_stats(folder)
     report(folder, dt, dd, hl, res)
     if stats_only:
@@ -411,6 +432,7 @@ def main(folder, name='fig3_item_locations', stats_only=False, dct_folder='notes
     _, dt2, dd2, hl2, _, res2 = all_stats(dct_folder)
     report(dct_folder, dt2, dd2, hl2, res2)
     pa = item_timecourses(folder, groups=None)
+    bayes = load_bayes(bayes_units)
     tcs, cells, rres = rel_stats(rel_folder)
     rel_report(rel_folder, rres)
     _, _, rres2 = rel_stats(rel_dct_folder)
@@ -429,11 +451,11 @@ def main(folder, name='fig3_item_locations', stats_only=False, dct_folder='notes
             bbox=dict(boxstyle='round,pad=.25', fc='#F1F3F5', ec='none'))
     fig.text(.012, (2.62 + DY + 1.28 * 1.06) / H, 'a', fontsize=8, fontweight='bold', va='bottom', ha='left')
     ax = at(3.75, 2.62 + DY, 1.5, 1.28)
-    panel_diff(ax, dt, col=TARGET)
+    panel_diff(ax, dt, col=TARGET, bayes=bayes, term='target − neutral')
     ax.text(0, 1.06, 'Target − neutral item', transform=ax.transAxes, fontsize=7, color=TARGET, va='bottom')
     letter(ax, 'b', x=-.3, y=1.06)
     ax = at(5.45, 2.62 + DY, 1.5, 1.28)
-    panel_diff(ax, dd, ylabel=False, col=DISTRACTOR)
+    panel_diff(ax, dd, ylabel=False, col=DISTRACTOR, bayes=bayes, term='distractor − neutral')
     ax.text(0, 1.06, 'Distractor − neutral item', transform=ax.transAxes, fontsize=7, color=DISTRACTOR, va='bottom')
     letter(ax, 'c', x=-.08, y=1.06)
 
@@ -457,7 +479,7 @@ def main(folder, name='fig3_item_locations', stats_only=False, dct_folder='notes
         if k == 1:
             ax.set_xlabel('Time from search onset (s)')
     ax = at(4.42, .5, 2.55, .98 + DY)
-    print('e: highest bracket', panel_loc_types(ax, cells, rres, key_y=hk))
+    shown = panel_loc_bayes(ax, bayes, key_y=hk)
     letter(ax, 'e', x=-.2, y=hk)
 
     fmt_d = lambda d, lab: f"{lab}: " + ', '.join(f"{g.lower()} {d[g]['mean']:+.2f}% signal, {fmt_p(d[g]['p'])}"
@@ -473,7 +495,23 @@ def main(folder, name='fig3_item_locations', stats_only=False, dct_folder='notes
         legend = legend.rstrip() + (' In the relative analyses (d, e and the location-type statistics), subject × pathway '
                                     'pairs whose mean response over the twelve item × location cells is not positive are left '
                                     'out, since a percentage of it is undefined: ' + ', '.join(sorted(NONPOS)) + '.')
-    save(fig, name, legend)
+    # Long generated legend next to the n = 28 data; the curated caption (<name>.md) is edited by hand.
+    from retsupp.visualize.paper.paper_style import OUT
+    from pathlib import Path
+    Path('notes/data/n28').mkdir(parents=True, exist_ok=True)
+    Path(f'notes/data/n28/{name}_long_legend.md').write_text(legend.strip() + '\n')
+    for nm in (name, f'{name}_v2'):
+        fig.savefig(OUT / f'{nm}.pdf', dpi=300)
+        fig.savefig(OUT / f'{nm}.png', dpi=200)
+        print('Saved', OUT / f'{nm}.pdf')
+    print('--- panel e (precision-weighted Bayesian model, % signal): posterior mean [95% HDI], P(sign)')
+    for (g, key), r in shown.items():
+        print(f"{g:17s} {key:9s} {r['mean']:+.3f} [{r.hdi_lo:+.3f}, {r.hdi_hi:+.3f}]  P = {r.P:.4f} {bstars(r.P)}  n = {int(r.n)}")
+    print('--- panels b, c stars (Bayesian P(sign))')
+    for term in ('target − neutral', 'distractor − neutral'):
+        for g in PATHWAY:
+            r = bayes.loc[(g, term)]
+            print(f"{term:21s} {g:17s} {r['mean']:+.3f} [{r.hdi_lo:+.3f}, {r.hdi_hi:+.3f}]  P = {r.P:.5f} {bstars(r.P)}")
 
 
 if __name__ == '__main__':
@@ -486,5 +524,7 @@ if __name__ == '__main__':
     ap.add_argument('--name', default='fig3_item_locations')
     ap.add_argument('--rel-folder', default=REL_FOLDER, help='responses by location type (Fourier), for d and e')
     ap.add_argument('--rel-dct-folder', default=REL_DCT_FOLDER, help='responses by location type (DCT), legend')
+    ap.add_argument('--bayes-units', default=BAYES_UNITS,
+                    help='precision-weighted Bayesian posterior summaries per pathway (fig3_meta --unit-own-data)')
     a = ap.parse_args()
-    main(a.deconv_folder, a.name, a.stats_only, a.dct_folder, a.rel_folder, a.rel_dct_folder)
+    main(a.deconv_folder, a.name, a.stats_only, a.dct_folder, a.rel_folder, a.rel_dct_folder, a.bayes_units)

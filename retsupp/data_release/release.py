@@ -25,6 +25,9 @@ SOURCE = os.environ.get('RS_RELEASE_SOURCE', '/shares/zne.uzh/gdehol/ds-retsupp'
 TARGET = os.environ.get('RS_RELEASE_TARGET', '/shares/zne.uzh/gdehol/ds-retsupp-openneuro')
 WORK = os.environ.get('RS_RELEASE_WORK', '/shares/zne.uzh/gdehol/ds-retsupp-openneuro-work')
 
+# Ethics approval covering the study (dataset_description.json EthicsApprovals).
+ETHICS_APPROVAL = 'VCWE-2021-173'
+
 # Free-text NIfTI-1 header fields; cleared in every released raw image.
 NIFTI_TEXT_FIELDS = ['descrip', 'aux_file', 'db_name', 'intent_name']
 
