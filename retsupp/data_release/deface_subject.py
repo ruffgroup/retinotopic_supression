@@ -176,6 +176,33 @@ def flirt_vox2vox(moving_fn, ref_fn, tmpdir, tag):
     return best
 
 
+def freesurfer_vox2vox(subject, raw_img, ref):
+    """raw-voxel -> fMRIPrep-T1w-voxel from FreeSurfer's own registration of this raw image
+    (recon-all -T2pial: bbregister of mri/orig/T2raw.mgz to orig.mgz, mri/transforms/T2raw.lta),
+    or None if no FreeSurfer subject has a T2raw.mgz on the raw image's grid. orig.mgz and the
+    fMRIPrep T1w share world space (fMRIPrep's fsnative -> T1w transform is checked to be identity)."""
+    fs = op.join(SOURCE, 'derivatives', 'fmriprep', 'sourcedata', 'freesurfer')
+    for d in (op.join(fs, f'sub-{subject}_ses-1'), op.join(fs, f'sub-{subject}')):
+        lta_fn, t2raw_fn = op.join(d, 'mri', 'transforms', 'T2raw.lta'), op.join(d, 'mri', 'orig', 'T2raw.mgz')
+        if not (op.exists(lta_fn) and op.exists(t2raw_fn)):
+            continue
+        t2raw = nib.load(t2raw_fn)
+        if t2raw.shape != raw_img.shape[:3] or not np.allclose(t2raw.affine, raw_img.affine, atol=1e-3):
+            continue
+        text = open(lta_fn).read()
+        assert 'LINEAR_VOX_TO_VOX' in text, lta_fn
+        lines = text.splitlines()
+        i = next(k for k, l in enumerate(lines) if l.strip() == '1 4 4')
+        lta = np.array([[float(x) for x in lines[i + 1 + j].split()] for j in range(4)])
+        xfm = glob.glob(op.join(SOURCE, 'derivatives', 'fmriprep', f'sub-{subject}', '**', 'anat',
+                                '*_from-fsnative_to-T1w_mode-image_xfm.txt'), recursive=True)
+        assert len(xfm) == 1, xfm
+        par = np.array([float(x) for x in next(l for l in open(xfm[0]) if l.startswith('Parameters:')).split()[1:]])
+        assert np.allclose(par[:9], np.eye(3).ravel(), atol=1e-3) and np.abs(par[9:]).max() < 0.1, (xfm[0], par)
+        return np.linalg.inv(ref.affine) @ nib.load(op.join(d, 'mri', 'orig.mgz')).affine @ lta, lta_fn
+    return None
+
+
 # ---------------------------------------------------------------- face mask in fMRIPrep space
 
 def fmriprep_anat(subject, desc_suffix, single=True):
@@ -339,6 +366,17 @@ def map_grid(subject, prim, ref, ref_fn, t2_fn, mapped, images, tmpdir, gname):
     else:
         target, target_desc = ref_fn, 'the fMRIPrep T1w'
     target_img = nib.load(target)
+    if prim['suffix'] == 'T2w' and t2_fn is not None:
+        # FreeSurfer registered this very image for its pial refinement (bbregister): use that
+        fs = freesurfer_vox2vox(subject, moving_img, ref)
+        if fs is not None:
+            r_fs = corr_in_head(target_img, fs[0], moving_img)
+            print(f'  {gname}: FreeSurfer bbregister ({op.relpath(fs[1], SOURCE)}): r={r_fs:.3f}', flush=True)
+            if r_fs >= R_MIN:
+                return dict(primary=prim['rel'], reference=op.relpath(target, SOURCE), r_header=float('nan'),
+                            r_flirt=float('nan'), r_used=r_fs,
+                            method=f'FreeSurfer bbregister ({op.relpath(fs[1], SOURCE)}), scored against {target_desc}',
+                            vox2vox=fs[0].tolist())
     v2v_h = np.linalg.inv(ref.affine) @ moving_img.affine
     r_h = corr_in_head(target_img, v2v_h, moving_img)
     v2v_f, mat, r_f, _ = flirt_vox2vox(moving_fn, target, tmpdir, gname)
