@@ -1,0 +1,22 @@
+# Env for defacing + QC of the OpenNeuro release (cluster). The cluster env
+# $HOME/data/conda/envs/np_deface was built from the identical spec for neural_priors
+# (neural_priors/data_release/environment_deface.yml) and is reused here (retsupp too).
+# FSL flirt comes from the official FSL conda channel; pydeface supplies template + mask.
+name: np_deface
+channels:
+  - https://fsl.fmrib.ox.ac.uk/fsldownloads/fslconda/public/
+  - conda-forge
+dependencies:
+  - python=3.11
+  - fsl-flirt
+  - fsl-avwutils
+  - nibabel
+  - numpy
+  - scipy
+  - pandas
+  - matplotlib
+  - pyyaml
+  - pip
+  - pip:
+      - pydeface
+      - nitransforms
